@@ -61,6 +61,9 @@ its own. Tintype reads photos where they are and never changes, moves or deletes
   or subject to see every photo with it; × removes a tag
 - **Open** the photo in your default app (Ctrl+O), or **Print…** it with the Windows
   print dialog (Ctrl+P; on macOS and Linux, open it and print from the viewer)
+- a **print log**: after printing, note the paper size, paper and colour or black and
+  white. Printing a shot again shows its earlier prints first, so a reprint is on
+  purpose (`prints:>=1` finds printed photos)
 - **Similar** shows the photos that look most like the selected one, from anywhere in
   the library, most alike first (`like:<photo id>` in a search; analyzed photos only).
   The sidebar's filters narrow them, e.g. to one year

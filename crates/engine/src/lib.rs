@@ -23,7 +23,7 @@ use tintype_infer::{
 };
 use tintype_jobs::{ScanOptions, SyncMode};
 
-pub use tintype_catalog::{FaceGroup, FaceInfo, Person, PhotoRecord, Selection};
+pub use tintype_catalog::{FaceGroup, FaceInfo, Person, PhotoRecord, Print, PrintDetails, Selection};
 pub use tintype_codecs::{self as codecs, Rgba, ThumbCache, decode_preview};
 pub use tintype_index::{
     FACET_FIELDS, FacetCount, Hit, SearchResults, Sort, facet_filter, facet_path, facet_segments, split_smart,
@@ -53,6 +53,8 @@ pub enum Error {
     InUse,
     #[error("no photo {0} in the library")]
     PhotoNotFound(String),
+    #[error("no print {0} in the library")]
+    PrintNotFound(i64),
     #[error("no library folders to rescan; add one first")]
     NoFolders,
     #[error("photo {0} hasn't been analyzed yet, so there's nothing to compare it with")]
@@ -146,6 +148,20 @@ pub enum Command {
     Selection {
         photos: Vec<i64>,
     },
+    /// Log a print of a photo, made now; replies with the prints of its shot.
+    LogPrint {
+        photo: PhotoRef,
+        #[serde(flatten)]
+        details: PrintDetails,
+    },
+    /// The prints of a photo and of the rest of its stack, newest first.
+    Prints {
+        photo: PhotoRef,
+    },
+    /// Forget a print logged by mistake; replies with the prints of its shot.
+    DeletePrint {
+        print: i64,
+    },
     /// Embed up to `batch` photos for smart search (downloading the models
     /// first if needed). Repeat until `remaining` is 0, like `FindFaces`.
     Analyze {
@@ -235,6 +251,17 @@ pub enum Response {
     },
     Photo(Box<PhotoRecord>),
     Selection(Selection),
+    Prints {
+        /// The photo asked about.
+        photo: i64,
+        /// Its prints and its stack's, newest first.
+        prints: Vec<Print>,
+        /// The latest print of any photo, to start the next one from.
+        last: Option<PrintDetails>,
+        /// Paper sizes and types used before, the most recent first.
+        sizes: Vec<String>,
+        papers: Vec<String>,
+    },
     Reindexed {
         photos: u64,
     },
@@ -569,6 +596,22 @@ impl Engine {
                 Ok(Response::Selection(self.catalog.selection(&photos)?))
             }
             Command::Selection { photos } => Ok(Response::Selection(self.catalog.selection(&photos)?)),
+            // Prints are kept in the catalog only: XMP has no field for them.
+            Command::LogPrint { photo, details } => {
+                let id = self.resolve(&photo)?.id;
+                self.catalog.log_print(id, &details)?;
+                self.reindex_photos(vec![id])?;
+                self.prints(id)
+            }
+            Command::Prints { photo } => {
+                let id = self.resolve(&photo)?.id;
+                self.prints(id)
+            }
+            Command::DeletePrint { print } => {
+                let id = self.catalog.delete_print(print)?.ok_or_else(|| Error::PrintNotFound(print))?;
+                self.reindex_photos(vec![id])?;
+                self.prints(id)
+            }
             Command::Analyze { batch } => self.analyze(batch, events).map(Response::Analyze),
             Command::Reindex => Ok(Response::Reindexed { photos: self.reindex(events)? }),
             Command::Stats => Ok(Response::Stats(Stats {
@@ -1061,6 +1104,17 @@ impl Engine {
         Ok(done)
     }
 
+    fn prints(&self, photo: i64) -> Result<Response> {
+        let (sizes, papers) = self.catalog.print_choices()?;
+        Ok(Response::Prints {
+            photo,
+            prints: self.catalog.prints_of_shot(photo)?,
+            last: self.catalog.last_print()?.map(|p| p.details),
+            sizes,
+            papers,
+        })
+    }
+
     /// Re-indexes one photo after a metadata edit and returns it.
     fn refresh(&mut self, id: i64) -> Result<Response> {
         let rec = self.catalog.get(id)?.ok_or_else(|| Error::PhotoNotFound(id.to_string()))?;
@@ -1423,6 +1477,54 @@ mod tests {
         let stack = r.hits.iter().find(|h| h.stack_size == 2).expect("a stack of two").stack.unwrap();
         assert_eq!(hits(&mut engine, &format!("stack:{stack}")).len(), 2, "the stack opens with stack:<id>");
         assert_eq!(hits(&mut engine, "").len(), 3, "unstacked shows all");
+    }
+
+    #[test]
+    fn prints_are_logged_per_shot_and_searchable() {
+        let photos = tempfile::tempdir().unwrap();
+        JpegSpec::canon().write(&photos.path().join("IMG_1.JPG"));
+        std::fs::copy(photos.path().join("IMG_1.JPG"), photos.path().join("IMG_1-edit.jpg")).unwrap();
+        JpegSpec::nikon().write(&photos.path().join("other.jpg"));
+        let lib = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open(lib.path()).unwrap();
+        engine
+            .execute(Command::Scan { roots: vec![photos.path().into()], hash: true, kinds: None }, &mut |_| {})
+            .unwrap();
+
+        let edit = PhotoRef::Path(photos.path().join("IMG_1-edit.jpg"));
+        let original = PhotoRef::Path(photos.path().join("IMG_1.JPG"));
+        let a4 = PrintDetails { size: Some("A4".into()), paper: Some("Photo Rag".into()), ..PrintDetails::default() };
+        engine.execute(Command::LogPrint { photo: edit, details: a4.clone() }, &mut |_| {}).unwrap();
+        // Printed again on other paper, in black and white, from the other file of the shot.
+        let bw = PrintDetails { size: Some("A3+".into()), black_and_white: true, copies: 2, ..a4.clone() };
+        let Response::Prints { prints, last, sizes, .. } =
+            engine.execute(Command::LogPrint { photo: original.clone(), details: bw.clone() }, &mut |_| {}).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(prints.len(), 2, "both prints of the shot");
+        assert_eq!(last, Some(bw));
+        assert_eq!(sizes, ["A3+", "A4"]);
+
+        assert_eq!(hits(&mut engine, "prints:>=1").len(), 2);
+        assert_eq!(hits(&mut engine, "prints:0"), vec!["other.jpg"]);
+
+        let cmd: Command =
+            serde_json::from_str(r#"{"command":"log_print","photo":3,"size":"A4","black_and_white":true}"#).unwrap();
+        let Command::LogPrint { details, .. } = cmd else { panic!() };
+        assert_eq!(details.copies, 1);
+
+        engine.execute(Command::DeletePrint { print: prints[0].id }, &mut |_| {}).unwrap();
+        let Response::Prints { prints, .. } = engine.execute(Command::Prints { photo: original }, &mut |_| {}).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(prints.len(), 1);
+        assert_eq!(hits(&mut engine, "prints:>=1").len(), 1);
+        assert!(matches!(
+            engine.execute(Command::DeletePrint { print: 999 }, &mut |_| {}),
+            Err(Error::PrintNotFound(999))
+        ));
     }
 
     #[test]

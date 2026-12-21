@@ -77,6 +77,25 @@ default app. On Windows, **Print…** (**Ctrl+P**) opens the Windows print dialo
 macOS and Linux, open the photo and print from the viewer. **Copy path** copies the
 file's location.
 
+### Print log
+
+Tintype keeps a log of your prints, so you don't print the same photo twice by mistake.
+
+- After **Print…**, Tintype asks how you printed it: paper size, paper, colour or black
+  and white, copies and a note. It starts from your last print, and the sizes and papers
+  you used before are a click away. If the print didn't happen, click **It didn't print**.
+- When you print a photo you printed before, Tintype lists the earlier prints and asks
+  first. Printing again in another size, on other paper or in black and white is fine:
+  each print is logged on its own.
+- The RAW, JPEG and edited versions of one shot (its [stack](#stacks)) share a log, so
+  printing the JPEG after the edited version still reminds you.
+- **Prints** in the details lists every print of the shot. **Log a print…** adds one you
+  made in another app (on macOS and Linux, log prints this way). × forgets a print
+  logged by mistake.
+- Search `prints:>=1` for the photos you've printed, or `prints:0` for the ones you haven't.
+
+The log is kept in Tintype's library, not in the .xmp sidecars, which have no place for it.
+
 ## Slideshow
 
 Click **▶ Slideshow** or press **F5** to show the current results full screen, from the
@@ -111,7 +130,7 @@ A click on the right half of the screen goes forward, on the left half back.
 | 0–5 | Rate the selected photo (0 clears) |
 | Ctrl+F | Go to the search box |
 | Ctrl+O | Open in your default app |
-| Ctrl+P | Print (Windows) |
+| Ctrl+P | Print (Windows), and log the print |
 | F5 | Slideshow |
 
 On a Mac, use ⌘ instead of Ctrl.

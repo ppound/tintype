@@ -4970,6 +4970,7 @@ name = "tintype-cli"
 version = "0.1.6"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "mimalloc",
  "serde_json",
@@ -5093,6 +5094,7 @@ dependencies = [
 name = "tintype-ui-egui"
 version = "0.1.6"
 dependencies = [
+ "chrono",
  "crossbeam-channel",
  "eframe",
  "image",

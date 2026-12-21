@@ -19,6 +19,10 @@ pub enum Job {
     Edit,
     /// The ratings and tags of the picked photos, or an edit of them all.
     Selection,
+    /// A shot's prints, for the details or the print window...
+    Prints,
+    /// ...or after logging or forgetting one.
+    PrintEdit,
     Scan,
     Stats,
     People,

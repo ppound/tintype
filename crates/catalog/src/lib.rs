@@ -12,11 +12,13 @@ use tintype_meta::{FileKind, PhotoMeta};
 
 mod embeddings;
 mod faces;
+mod prints;
 mod quality;
 mod sidecars;
 mod stacks;
 mod subjects;
 pub use faces::{FaceGroup, FaceInfo, FaceRow, NewFace, Person, Suggestion};
+pub use prints::{Print, PrintDetails};
 pub use quality::QualityTodo;
 pub use sidecars::SidecarStamp;
 pub use stacks::{StackCandidate, StackPlace};
@@ -155,6 +157,20 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE photos ADD COLUMN subjects TEXT;
     ALTER TABLE photos ADD COLUMN subjects_version INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+    -- Prints the user logged, one row per print (a photo may be printed again on other paper).
+    CREATE TABLE prints (
+        id              INTEGER PRIMARY KEY,
+        photo_id        INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        printed_at      INTEGER NOT NULL,
+        size            TEXT,
+        paper           TEXT,
+        black_and_white INTEGER NOT NULL DEFAULT 0,
+        copies          INTEGER NOT NULL DEFAULT 1,
+        note            TEXT
+    );
+    CREATE INDEX prints_photo ON prints(photo_id);
+"#,
 ];
 
 /// A photo as produced by a scan, before it has an id.
@@ -222,6 +238,8 @@ pub struct PhotoRecord {
     pub stack_cover: bool,
     /// The LAION aesthetic score (roughly 1-10), when it has been computed.
     pub aesthetic: Option<f32>,
+    /// How many times this photo was logged as printed.
+    pub prints: u32,
     /// The rating the user's learned taste predicts (filled in by the engine).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggested_rating: Option<f32>,
@@ -509,7 +527,8 @@ impl Catalog {
 }
 
 const SELECT_PHOTO: &str =
-    "SELECT id, path, size, mtime_ns, hash, meta, error, rating, indexed_at, stack, stack_cover, aesthetic, subjects
+    "SELECT id, path, size, mtime_ns, hash, meta, error, rating, indexed_at, stack, stack_cover, aesthetic, subjects,
+            (SELECT COUNT(*) FROM prints WHERE photo_id = photos.id)
      FROM photos";
 
 /// A row with its metadata JSON not yet parsed (parsing errors aren't rusqlite errors).
@@ -544,6 +563,7 @@ fn read_row(r: &Row) -> rusqlite::Result<RawRecord> {
             stack: r.get(9)?,
             stack_cover: r.get(10)?,
             aesthetic: r.get(11)?,
+            prints: r.get(13)?,
             suggested_rating: None,
             indexed_at: r.get(8)?,
         },

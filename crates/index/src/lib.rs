@@ -18,6 +18,7 @@
 //! | `stack:12`                  | the photos of one stack                    |
 //! | `like:12`                   | looks like photo 12, most alike first      |
 //! | `aesthetic:>=6`             | LAION aesthetic score (when computed)      |
+//! | `prints:>=1`                | printed (as logged), and how many times    |
 //! | `gps:true`                  | has location                               |
 //!
 //! Smart (semantic) search is done by the engine: [`split_smart`] separates
@@ -36,7 +37,7 @@ use tantivy::{DateTime, DocAddress, Index, IndexReader, IndexWriter, Order, Relo
 use tintype_catalog::PhotoRecord;
 
 /// Bump whenever the schema or the way documents are built changes.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 const VERSION_FILE: &str = "tintype-schema-version";
 const WRITER_HEAP_BYTES: usize = 128 * 1024 * 1024;
 
@@ -133,6 +134,7 @@ struct Fields {
     faces: Field,
     stack: Field,
     aesthetic: Field,
+    prints: Field,
 }
 
 fn schema() -> (Schema, Fields) {
@@ -172,7 +174,8 @@ fn schema() -> (Schema, Fields) {
         gps: b.add_bool_field("gps", num.clone()),
         faces: b.add_u64_field("faces", num.clone()),
         stack: b.add_u64_field("stack", num.clone()),
-        aesthetic: b.add_f64_field("aesthetic", num),
+        aesthetic: b.add_f64_field("aesthetic", num.clone()),
+        prints: b.add_u64_field("prints", num),
     };
     (b.build(), fields)
 }
@@ -454,6 +457,7 @@ impl PhotoIndex {
         if let Some(stack) = rec.stack {
             doc.add_u64(f.stack, stack as u64);
         }
+        doc.add_u64(f.prints, rec.prints.into());
 
         text.extend(m.fields.values().map(String::as_str));
         for s in
@@ -589,6 +593,7 @@ mod tests {
             stack: None,
             stack_cover: false,
             aesthetic: None,
+            prints: 0,
             suggested_rating: None,
             indexed_at: 0,
         }
@@ -618,6 +623,7 @@ mod tests {
         beach.rating = Some(5);
         beach.people = vec!["Ada Lovelace".into()];
         beach.faces = 3;
+        beach.prints = 2;
         beach.tags = vec!["family".into(), "beach".into()];
         beach.subjects = vec!["Animals/Dog".into(), "Food & drink/Ice cream".into()];
 
@@ -655,6 +661,8 @@ mod tests {
         assert_eq!(ids(&idx, "people:\"/Ada Lovelace\""), vec![2]);
         assert_eq!(ids(&idx, "zoo"), vec![1], "path components are searchable");
         assert_eq!(ids(&idx, "subject:dog"), vec![2]);
+        assert_eq!(ids(&idx, "prints:>=1"), vec![2]);
+        assert_eq!(ids(&idx, "prints:0"), vec![1, 3]);
         assert_eq!(ids(&idx, "dog"), vec![2], "auto tags are searched like words");
         assert_eq!(ids(&idx, "subject:animals"), Vec::<i64>::new(), "by name, not group");
         assert_eq!(ids(&idx, "camera:\"/Canon\""), vec![1]);

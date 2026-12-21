@@ -15,6 +15,7 @@ Type in the search box at the top and press **Enter**. Every term must match.
 | `person:ada` `faces:>=3` | [people](people.md) you've named, and the number of faces |
 | `gps:true` | photos with a location |
 | `like:12` | [similar photos](#similar-photos) to photo 12 |
+| `prints:>=1` `prints:0` | photos you [logged as printed](browsing.md#print-log), or not |
 | `aesthetic:>=6` | the [aesthetic score](ratings-and-tags.md#best-photos-first), when turned on (most photos score 4–7) |
 
 Searches combine with the filters in the sidebar.

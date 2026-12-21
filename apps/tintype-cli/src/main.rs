@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use tintype_engine::{Command, Engine, Event, FileKind, PhotoRecord, PhotoRef, Response, ScanProgress, Sort};
+use tintype_engine::{
+    Command, Engine, Event, FileKind, PhotoRecord, PhotoRef, PrintDetails, Response, ScanProgress, Sort,
+};
 
 // The system allocator serializes the many small allocations of parallel image
 // decoding and inference; mimalloc lets face passes scale across cores.
@@ -89,6 +91,27 @@ enum Cmd {
         #[arg(short, long)]
         remove: Vec<String>,
     },
+    /// Log a print of a photo, made now. Find printed photos with `search prints:>=1`.
+    LogPrint {
+        photo: String,
+        /// Paper size, e.g. A4 or "13x19 in".
+        #[arg(long)]
+        size: Option<String>,
+        /// Paper type, e.g. "Photo Rag".
+        #[arg(long)]
+        paper: Option<String>,
+        /// Printed in black and white (default: colour).
+        #[arg(long)]
+        bw: bool,
+        #[arg(long, default_value_t = 1)]
+        copies: u32,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// List the prints of a photo and of the other files of its shot (its stack).
+    Prints { photo: String },
+    /// Forget a print logged by mistake (ids from `prints`).
+    DeletePrint { print: i64 },
     /// Rebuild the search index from the catalog.
     Reindex,
     /// Library size and location.
@@ -203,6 +226,12 @@ fn main() -> Result<()> {
             Command::Rate { photo: photo_ref(&photo), rating: (rating > 0).then_some(rating) }
         }
         Cmd::Tag { photo, add, remove } => Command::Tag { photo: photo_ref(&photo), add, remove },
+        Cmd::LogPrint { photo, size, paper, bw, copies, note } => Command::LogPrint {
+            photo: photo_ref(&photo),
+            details: PrintDetails { size, paper, black_and_white: bw, copies, note },
+        },
+        Cmd::Prints { photo } => Command::Prints { photo: photo_ref(&photo) },
+        Cmd::DeletePrint { print } => Command::DeletePrint { print },
         Cmd::Reindex => Command::Reindex,
         Cmd::Stats => Command::Stats,
         Cmd::Exec => return exec(&mut engine),
@@ -399,6 +428,20 @@ fn print_response(response: &Response) {
                 println!("{n:>7}  {tag}");
             }
         }
+        Response::Prints { prints, .. } => {
+            if prints.is_empty() {
+                println!("Not printed yet.");
+            }
+            for p in prints {
+                let when = chrono::DateTime::from_timestamp(p.printed_at, 0)
+                    .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_default();
+                println!("{:>5}  {when}  {}  {}", p.id, p.details.summary(), p.path);
+                if let Some(note) = &p.details.note {
+                    println!("{:>5}  {note}", "");
+                }
+            }
+        }
         Response::Reindexed { photos } => println!("indexed {photos} photos"),
         Response::Faces(r) => println!("{} photos analyzed, {} faces, {} to go", r.processed, r.faces, r.remaining),
         Response::Analyze(r) => println!("{} photos analyzed, {} to go", r.processed, r.remaining),
@@ -515,6 +558,8 @@ fn print_photo(p: &PhotoRecord) {
     row("exposure", (!exposure.is_empty()).then(|| exposure.join("  ")));
     row("gps", m.gps.map(|g| format!("{:.6}, {:.6}", g.lat, g.lon)));
     row("rating", p.rating.map(|r| "★".repeat(r.into())));
+    let times = if p.prints == 1 { "once".to_string() } else { format!("{} times", p.prints) };
+    row("printed", (p.prints > 0).then(|| format!("{times} (see `prints {}`)", p.id)));
     row("tags", (!p.tags.is_empty()).then(|| p.tags.join(", ")));
     row("faces", (p.faces > 0).then(|| p.faces.to_string()));
     row("people", (!p.people.is_empty()).then(|| p.people.join(", ")));

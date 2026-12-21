@@ -13,8 +13,8 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 use tintype_engine::{
-    Command, Engine, Event, FacetCount, FileKind, Hit, PhotoRecord, PhotoRef, Response, ScanProgress, Selection, Sort,
-    Stats, facet_filter, facet_path, facet_segments, split_smart,
+    Command, Engine, Event, FacetCount, FileKind, Hit, PhotoRecord, PhotoRef, Print, Response, ScanProgress, Selection,
+    Sort, Stats, facet_filter, facet_path, facet_segments, split_smart,
 };
 
 use crate::backend::{Backend, Job, Msg, Reply};
@@ -22,10 +22,12 @@ use crate::os;
 use crate::thumbs::{Slot, Thumbs};
 
 mod people;
+mod printing;
 mod selection;
 mod slideshow;
 mod smart;
 use people::PeopleState;
+use printing::{PrintChoices, Printing};
 use selection::{Gathering, HelperNotices};
 use slideshow::Slideshow;
 use smart::SmartState;
@@ -119,7 +121,7 @@ pub struct ScreenshotPlan {
     pub select_name: Option<String>,
     /// "loupe", "slideshow" (or "slideshow-keys", "slideshow-tags"), "stack", "similar" (photos like the
     /// selected one), "picked" (several photos picked), "people" or "person" (the first person's page),
-    /// "about" (the menu under the app name).
+    /// "about" (the menu under the app name), "print" (the print log window for the selected photo).
     pub view: Option<String>,
     /// Run this smart search first (an empty string shows smart mode with no query).
     pub smart_query: Option<String>,
@@ -154,6 +156,8 @@ pub struct TintypeApp {
     adding_folder: Option<PathBuf>,
     /// The full-screen slideshow, while it runs.
     slideshow: Option<Slideshow>,
+    /// The print window, while it's open.
+    printing: Option<Printing>,
 
     query: String,
     /// The search box's widget id, for focusing it with Ctrl+F.
@@ -190,6 +194,10 @@ pub struct TintypeApp {
     helper_notices: HelperNotices,
     detail: Option<PhotoRecord>,
     detail_seq: u64,
+    /// Prints of the shot shown in the details: (photo id, prints, newest first).
+    detail_prints: Option<(i64, Vec<Print>)>,
+    prints_seq: u64,
+    print_choices: PrintChoices,
     tag_input: String,
     view: View,
     columns: usize,
@@ -229,6 +237,7 @@ impl TintypeApp {
             similar_to: None,
             adding_folder: None,
             slideshow: None,
+            printing: None,
             query: String::new(),
             search_box: None,
             query_error: None,
@@ -254,6 +263,9 @@ impl TintypeApp {
             helper_notices: crossbeam_channel::unbounded(),
             detail: None,
             detail_seq: 0,
+            detail_prints: None,
+            prints_seq: 0,
+            print_choices: PrintChoices::default(),
             tag_input: String::new(),
             view: View::Grid,
             columns: 1,
@@ -373,6 +385,7 @@ impl TintypeApp {
         self.scroll_to_selected = true;
         self.detail_seq = self.backend.send(Job::Show, Command::Show { photo: PhotoRef::Id(id) });
         self.load_photo_faces(id);
+        self.load_prints(id);
     }
 
     fn rate(&mut self, id: i64, rating: Option<u8>) {
@@ -462,11 +475,9 @@ impl TintypeApp {
         self.search();
     }
 
-    /// Prints a photo with the system's dialog, or opens it in the default app.
-    fn hand_to_os(&mut self, path: &str, print: bool) {
-        let path = Path::new(path);
-        let result = if print { os::print(path) } else { os::open(path) };
-        if let Err(e) = result {
+    /// Opens a photo in the default app.
+    fn open_in_os(&mut self, path: &str) {
+        if let Err(e) = os::open(Path::new(path)) {
             self.notify(e, true);
         }
     }
@@ -548,6 +559,8 @@ impl TintypeApp {
 
             (Job::Show, _) if seq != self.detail_seq => {}
             (Job::Show, Ok(Response::Photo(p))) => self.detail = Some(*p),
+
+            (Job::Prints | Job::PrintEdit, Ok(r @ Response::Prints { .. })) => self.on_prints(job, seq, r),
 
             (Job::Selection, _) if seq != self.summary_seq => {}
             (Job::Selection, Ok(Response::Selection(s))) => self.on_picked_summary(s),
@@ -643,6 +656,9 @@ impl TintypeApp {
             self.slideshow_keys(ctx);
             return;
         }
+        if self.printing.is_some() {
+            return;
+        }
         if self.tab == Tab::Photos && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.start_slideshow(ctx);
             return;
@@ -691,10 +707,12 @@ impl TintypeApp {
         }
         let open = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O));
         let print = os::CAN_PRINT && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::P));
-        if (open || print)
-            && let Some(path) = self.selected.map(|i| self.results[i].path.clone())
-        {
-            self.hand_to_os(&path, print);
+        if let Some(hit) = self.selected.map(|i| self.results[i].clone()) {
+            if open {
+                self.open_in_os(&hit.path);
+            } else if print {
+                self.start_print(hit.id, hit.path, true);
+            }
         }
         let digits = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
         if let Some(n) = digits.iter().position(|&k| pressed(k)) {
@@ -1056,8 +1074,8 @@ impl TintypeApp {
         let mut show_tag = None;
         let mut show_similar = false;
         let mut show_folder = false;
-        // Some(true): print the photo; Some(false): open it in the default app.
-        let mut hand_over = None;
+        let mut open = false;
+        let mut print = false;
 
         ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_space(8.0);
@@ -1071,15 +1089,12 @@ impl TintypeApp {
                 if ui.small_button("Copy path").clicked() {
                     ui.ctx().copy_text(p.path.clone());
                 }
-                let open = ui.small_button("Open").on_hover_text(format!("Open in your default app ({}+O)", COMMAND));
-                if open.clicked() {
-                    hand_over = Some(false);
-                }
-                if os::CAN_PRINT
-                    && ui.small_button("Print…").on_hover_text(format!("Print with Windows ({}+P)", COMMAND)).clicked()
-                {
-                    hand_over = Some(true);
-                }
+                open = ui
+                    .small_button("Open")
+                    .on_hover_text(format!("Open in your default app ({}+O)", COMMAND))
+                    .clicked();
+                print = os::CAN_PRINT
+                    && ui.small_button("Print…").on_hover_text(format!("Print with Windows ({}+P)", COMMAND)).clicked();
                 show_folder = ui
                     .small_button("Show in folder")
                     .on_hover_text("Open its folder with it selected, to drag it to a browser or anywhere else")
@@ -1176,6 +1191,7 @@ impl TintypeApp {
             }
 
             self.photo_faces_section(ui, p.id);
+            self.prints_section(ui, p.id, &p.path);
 
             if let Some(e) = &p.error {
                 ui.add_space(8.0);
@@ -1203,8 +1219,11 @@ impl TintypeApp {
         if let Some(path) = show_tag {
             self.set_filter("tags", Some(path));
         }
-        if let Some(print) = hand_over {
-            self.hand_to_os(&p.path, print);
+        if open {
+            self.open_in_os(&p.path);
+        }
+        if print {
+            self.start_print(p.id, p.path.clone(), true);
         }
         if show_folder {
             self.show_in_folder(ui.ctx(), vec![PathBuf::from(&p.path)]);
@@ -1459,6 +1478,12 @@ impl TintypeApp {
                         self.show_similar(Some(photo));
                     }
                 }
+                // The print log window for the selected photo, without the Windows dialog.
+                Some("print") => {
+                    if let Some(h) = self.selected.and_then(|i| self.results.get(i)).cloned() {
+                        self.start_print(h.id, h.path, false);
+                    }
+                }
                 Some("people" | "person") => {
                     self.tab = Tab::People;
                     self.refresh_people();
@@ -1532,6 +1557,7 @@ impl eframe::App for TintypeApp {
         }
         let empty_library = self.stats.as_ref().is_some_and(|s| s.photos == 0) && self.scan.is_none();
         self.add_folder_dialog(&ctx);
+        self.print_window(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.tab == Tab::People && !empty_library {

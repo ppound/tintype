@@ -17,6 +17,8 @@ tintype-cli search --sort best               # your taste, once you've rated ~30
 tintype-cli show 678                         # everything about photo 678
 tintype-cli tag 678 -a family -a beach
 tintype-cli rate 678 5
+tintype-cli log-print 678 --size A4 --paper "Photo Rag" --bw   # log a print made now
+tintype-cli prints 678                       # every print of the shot, newest first
 tintype-cli facets camera                    # photo counts per make
 tintype-cli facets camera -p FUJIFILM        # and per model
 tintype-cli facets subjects -p Animals       # how many dogs, cats, birds…
