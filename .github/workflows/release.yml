@@ -68,7 +68,15 @@ jobs:
         env:
           # AppImage tools run without FUSE on CI runners.
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: cargo packager --release -p tintype --target ${{ matrix.target }} --formats ${{ matrix.formats }}
+        run: |
+          package() { cargo packager --release -p tintype --target ${{ matrix.target }} --formats ${{ matrix.formats }}; }
+          if ! package; then
+            [ "$RUNNER_OS" = Linux ] || exit 1
+            # appimagetool now refuses cargo-packager's AppRun, which it downloads as mode 0744.
+            chmod 755 ~/.cache/.cargo-packager/AppImage/AppRun-*
+            rm -rf dist/.cargo-packager/appimage
+            package
+          fi
       - name: Collect installers
         shell: bash
         run: |
