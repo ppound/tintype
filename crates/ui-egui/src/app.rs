@@ -53,6 +53,10 @@ const FACETS: &[(&str, &str)] = &[
 /// The shortcut modifier, as written in tooltips.
 const COMMAND: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 const STAR: Color32 = Color32::from_rgb(242, 184, 48);
+/// For the links in the about menu. Empty unless the crate inherits `repository` from the
+/// workspace, and the links would then start with "/" and open as files.
+const REPO: &str = env!("CARGO_PKG_REPOSITORY");
+const _: () = assert!(!REPO.is_empty(), "set repository.workspace = true in crates/ui-egui/Cargo.toml");
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -886,7 +890,6 @@ impl TintypeApp {
 
     /// What the app name opens: the version, the library folder and links to help.
     fn about_menu(&mut self, ui: &mut egui::Ui) {
-        const REPO: &str = env!("CARGO_PKG_REPOSITORY");
         const VERSION: &str = env!("CARGO_PKG_VERSION");
         ui.set_min_width(260.0);
         ui.set_max_width(340.0);
