@@ -4932,7 +4932,7 @@ dependencies = [
 
 [[package]]
 name = "tintype"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "mimalloc",
  "rfd",
@@ -4942,7 +4942,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-analyze"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -4954,7 +4954,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-catalog"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -4967,7 +4967,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-cli"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4980,7 +4980,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-codecs"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "blake3",
  "image",
@@ -4992,7 +4992,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-engine"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "directories",
  "dunce",
@@ -5014,7 +5014,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-faces"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "image",
  "rayon",
@@ -5025,7 +5025,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-index"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "chrono",
  "serde",
@@ -5038,7 +5038,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-infer"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "sha2",
  "tempfile",
@@ -5049,7 +5049,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-jobs"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "blake3",
  "dunce",
@@ -5070,7 +5070,7 @@ dependencies = [
 
 [[package]]
 name = "tintype-meta"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "chrono",
  "imagesize",
@@ -5085,14 +5085,14 @@ dependencies = [
 
 [[package]]
 name = "tintype-testkit"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "kamadak-exif",
 ]
 
 [[package]]
 name = "tintype-ui-egui"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -6606,7 +6606,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "serde_json",
