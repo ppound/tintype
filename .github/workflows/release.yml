@@ -25,20 +25,17 @@ jobs:
         include:
           - name: windows-x64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
             formats: nsis
-          - name: macos-arm64
+          # Both Macs on one runner: a second macOS job often waits for a runner that never comes.
+          - name: macos
             os: macos-latest
-            target: aarch64-apple-darwin
-            formats: app,dmg
-          - name: macos-x64
-            os: macos-latest
-            target: x86_64-apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             formats: app,dmg
           # The oldest supported runner, so the binaries run on older glibc too.
           - name: linux-x64
             os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
             formats: deb,appimage
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -47,10 +44,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-${{ matrix.target }}
+          key: release-${{ matrix.targets }}
       - name: Linux libraries for the desktop app
         if: runner.os == 'Linux'
         run: |
@@ -62,29 +59,39 @@ jobs:
       - name: Install cargo-packager
         run: cargo install --locked cargo-packager@${{ env.PACKAGER_VERSION }}
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p tintype -p tintype-cli
+        shell: bash
+        run: |
+          for target in ${TARGETS//,/ }; do
+            cargo build --release --locked --target "$target" -p tintype -p tintype-cli
+          done
+        env:
+          TARGETS: ${{ matrix.targets }}
       - name: Package
         shell: bash
         env:
           # AppImage tools run without FUSE on CI runners.
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          TARGETS: ${{ matrix.targets }}
         run: |
-          package() { cargo packager --release -p tintype --target ${{ matrix.target }} --formats ${{ matrix.formats }}; }
-          if ! package; then
-            [ "$RUNNER_OS" = Linux ] || exit 1
-            # appimagetool now refuses cargo-packager's AppRun, which it downloads as mode 0744.
-            chmod 755 ~/.cache/.cargo-packager/AppImage/AppRun-*
-            rm -rf dist/.cargo-packager/appimage
-            package
-          fi
+          package() { cargo packager --release -p tintype --target "$1" --formats ${{ matrix.formats }}; }
+          for target in ${TARGETS//,/ }; do
+            if ! package "$target"; then
+              [ "$RUNNER_OS" = Linux ] || exit 1
+              # appimagetool now refuses cargo-packager's AppRun, which it downloads as mode 0744.
+              chmod 755 ~/.cache/.cargo-packager/AppImage/AppRun-*
+              rm -rf dist/.cargo-packager/appimage
+              package "$target"
+            fi
+          done
       - name: Collect installers
         shell: bash
         run: |
           mkdir -p out
           find dist -maxdepth 1 -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) \
             -exec cp {} out/ \;
-          # Name macOS images by architecture; both builds would otherwise look alike.
-          for f in out/*.dmg; do [ -e "$f" ] && mv "$f" "${f%.dmg}_${{ matrix.name }}.dmg"; done
+          # Name macOS images as before: Tintype_<version>_aarch64_macos-arm64.dmg, ..._x64_macos-x64.dmg.
+          for f in out/*_aarch64.dmg; do [ -e "$f" ] && mv "$f" "${f%.dmg}_macos-arm64.dmg"; done
+          for f in out/*_x64.dmg; do [ -e "$f" ] && mv "$f" "${f%.dmg}_macos-x64.dmg"; done
           ls -la out
           test -n "$(ls out)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
