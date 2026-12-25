@@ -5065,7 +5065,6 @@ dependencies = [
  "tintype-meta",
  "tintype-testkit",
  "tracing",
- "walkdir",
 ]
 
 [[package]]

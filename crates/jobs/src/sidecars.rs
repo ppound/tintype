@@ -43,7 +43,7 @@ fn stamp(photo: &Path) -> Option<SidecarStamp> {
     stamp_of(&std::fs::metadata(xmp::sidecar_path(photo)).ok()?)
 }
 
-fn stamp_of(md: &Metadata) -> Option<SidecarStamp> {
+pub(crate) fn stamp_of(md: &Metadata) -> Option<SidecarStamp> {
     let mtime_ns = md.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos() as i64;
     Some(SidecarStamp { mtime_ns, size: md.len() })
 }
@@ -54,12 +54,34 @@ fn folder_stamps(dir: &Path) -> Option<HashMap<OsString, SidecarStamp>> {
     let mut out = HashMap::new();
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let name = entry.file_name();
-        let is_xmp = Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"));
-        if is_xmp && let Some(stamp) = entry.metadata().ok().as_ref().and_then(stamp_of) {
+        if is_sidecar(Path::new(&name))
+            && let Some(stamp) = entry.metadata().ok().as_ref().and_then(stamp_of)
+        {
             out.insert(name, stamp);
         }
     }
     Some(out)
+}
+
+pub(crate) fn is_sidecar(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
+}
+
+/// The sidecars a scan's walk passed, by folder. Folders it could not list
+/// completely are left out, and [`sync_sidecars`] lists those itself.
+#[derive(Debug, Clone, Default)]
+pub struct SidecarListing {
+    folders: HashMap<PathBuf, HashMap<OsString, SidecarStamp>>,
+}
+
+impl SidecarListing {
+    pub(crate) fn add(&mut self, dir: PathBuf, sidecars: HashMap<OsString, SidecarStamp>) {
+        self.folders.insert(dir, sidecars);
+    }
+
+    fn folder(&self, dir: &Path) -> Option<&HashMap<OsString, SidecarStamp>> {
+        self.folders.get(dir)
+    }
 }
 
 /// How [`sync_sidecars`] treats sidecars nobody else changed.
@@ -75,11 +97,13 @@ pub enum SyncMode {
 }
 
 /// Brings sidecars of photos under `roots` in step with the catalog (see the
-/// module docs).
+/// module docs). Folders in `listed` are not listed again; pass an empty
+/// listing when no scan just walked them.
 pub fn sync_sidecars(
     catalog: &mut Catalog,
     roots: &[PathBuf],
     mode: SyncMode,
+    listed: &SidecarListing,
 ) -> Result<SidecarReport, tintype_catalog::Error> {
     let with_metadata = catalog.photos_with_user_metadata()?;
     let mut photos: Vec<(i64, String, Option<SidecarStamp>)> = catalog
@@ -95,12 +119,14 @@ pub fn sync_sidecars(
     for (id, path, recorded) in photos {
         let photo = Path::new(&path);
         let dir = photo.parent().unwrap_or(Path::new(""));
-        if listing.as_ref().is_none_or(|(d, _)| d != dir) {
+        let walked = listed.folder(dir);
+        if walked.is_none() && listing.as_ref().is_none_or(|(d, _)| d != dir) {
             listing = Some((dir.to_path_buf(), folder_stamps(dir)));
         }
         let sidecar_name = xmp::sidecar_path(photo).file_name().map(OsString::from);
-        let current = match (&listing, sidecar_name) {
-            (Some((_, Some(stamps))), Some(name)) => stamps.get(&name).copied(),
+        let stamps = walked.or_else(|| listing.as_ref().and_then(|(_, stamps)| stamps.as_ref()));
+        let current = match (stamps, sidecar_name) {
+            (Some(stamps), Some(name)) => stamps.get(&name).copied(),
             _ => stamp(photo),
         };
         if current.is_some() && current != recorded {
@@ -120,6 +146,11 @@ pub fn sync_sidecars(
             }
         };
         if stale {
+            // Another app may have created it since the folder was listed: it wins.
+            if current.is_none() && stamp(photo).is_some() {
+                report.add(import(catalog, id, photo)?);
+                continue;
+            }
             report.add(write_one(catalog, id, photo)?);
         }
     }
@@ -233,7 +264,7 @@ mod tests {
 
         let mut cat = Catalog::open_in_memory().unwrap();
         scan(&mut cat, &root);
-        let r = sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write).unwrap();
+        let r = sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write, &Default::default()).unwrap();
         assert_eq!((r.imported, r.written, r.failed), (1, 0, 0), "b has no metadata, so no sidecar");
         let ida = cat.get_by_path(&a.display().to_string()).unwrap().unwrap().id;
         let idb = cat.get_by_path(&b.display().to_string()).unwrap().unwrap().id;
@@ -245,7 +276,7 @@ mod tests {
         assert!(!xmp::sidecar_path(&b).exists());
 
         // Nothing changed: nothing to do.
-        let r = sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write).unwrap();
+        let r = sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write, &Default::default()).unwrap();
         assert_eq!((r.imported, r.written), (0, 0));
 
         // Edits in Tintype are written out; b gets its first sidecar.
@@ -256,7 +287,9 @@ mod tests {
         assert_eq!(xmp::read_sidecar(&a).unwrap(), Some(sc(Some(2), &["Barn"], &["Grace"])));
         assert_eq!(xmp::read_sidecar(&b).unwrap(), Some(sc(None, &["new"], &[])));
         assert_eq!(
-            sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write).unwrap().imported,
+            sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write, &Default::default())
+                .unwrap()
+                .imported,
             0,
             "our own writes"
         );
@@ -289,7 +322,7 @@ mod tests {
         scan(&mut cat, &root);
         let id = cat.get_by_path(&root.join("a.jpg").display().to_string()).unwrap().unwrap().id;
         cat.set_rating(id, Some(3)).unwrap();
-        let r = sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::ReadOnly).unwrap();
+        let r = sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::ReadOnly, &Default::default()).unwrap();
         assert_eq!(r.written, 0);
         assert!(!xmp::sidecar_path(&root.join("a.jpg")).exists());
     }
@@ -302,7 +335,37 @@ mod tests {
         std::fs::write(xmp::sidecar_path(&root.join("a.jpg")), "<x:xmpmeta").unwrap();
         let mut cat = Catalog::open_in_memory().unwrap();
         scan(&mut cat, &root);
-        assert_eq!(sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write).unwrap().failed, 1);
-        assert_eq!(sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write).unwrap().failed, 0);
+        assert_eq!(
+            sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write, &Default::default()).unwrap().failed,
+            1
+        );
+        assert_eq!(
+            sync_sidecars(&mut cat, std::slice::from_ref(&root), SyncMode::Write, &Default::default()).unwrap().failed,
+            0
+        );
+    }
+
+    #[test]
+    fn sync_uses_the_scans_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let (a, b) = (root.join("x").join("a.jpg"), root.join("x").join("b.jpg"));
+        JpegSpec::canon().write(&a);
+        JpegSpec::nikon().write(&b);
+        xmp::write_sidecar(&a, &sc(Some(4), &[], &[])).unwrap();
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let roots = [root.clone()];
+        let listed = crate::scan(&mut cat, &roots, &Default::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap()
+            .sidecar_listing;
+        assert_eq!(listed.folder(&root.join("x")), folder_stamps(&root.join("x")).as_ref());
+
+        // b was rated here, and another app creates its sidecar after the walk: that one wins.
+        let idb = cat.get_by_path(&b.display().to_string()).unwrap().unwrap().id;
+        cat.set_rating(idb, Some(1)).unwrap();
+        xmp::write_sidecar(&b, &sc(Some(5), &[], &[])).unwrap();
+        let r = sync_sidecars(&mut cat, &roots, SyncMode::Write, &listed).unwrap();
+        assert_eq!((r.imported, r.written, r.failed), (2, 0, 0));
+        assert_eq!(cat.get(idb).unwrap().unwrap().rating, Some(5));
     }
 }

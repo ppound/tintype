@@ -549,7 +549,7 @@ impl Engine {
                 let roots: Vec<PathBuf> =
                     self.catalog.roots()?.into_iter().map(PathBuf::from).filter(|r| r.is_dir()).collect();
                 let mode = if self.write_sidecars_on()? { SyncMode::Write } else { SyncMode::ReadOnly };
-                let mut report = tintype_jobs::sync_sidecars(&mut self.catalog, &roots, mode)?;
+                let mut report = tintype_jobs::sync_sidecars(&mut self.catalog, &roots, mode, &Default::default())?;
                 self.reindex_photos(std::mem::take(&mut report.changed_photos))?;
                 Ok(Response::Sidecars(report))
             }
@@ -699,7 +699,8 @@ impl Engine {
                         // Catch up: write sidecars for everything edited while it was off.
                         let roots: Vec<PathBuf> = self.catalog.roots()?.into_iter().map(PathBuf::from).collect();
                         let mode = tintype_jobs::SyncMode::CatchUp;
-                        let mut report = tintype_jobs::sync_sidecars(&mut self.catalog, &roots, mode)?;
+                        let mut report =
+                            tintype_jobs::sync_sidecars(&mut self.catalog, &roots, mode, &Default::default())?;
                         self.reindex_photos(std::mem::take(&mut report.changed_photos))?;
                         sidecars = Some(report);
                     }
@@ -1047,7 +1048,8 @@ impl Engine {
         if !report.cancelled {
             let scanned: Vec<PathBuf> = report.roots.iter().map(PathBuf::from).collect();
             let mode = if self.write_sidecars_on()? { SyncMode::Write } else { SyncMode::ReadOnly };
-            report.sidecars = tintype_jobs::sync_sidecars(&mut self.catalog, &scanned, mode)?;
+            let listed = std::mem::take(&mut report.sidecar_listing);
+            report.sidecars = tintype_jobs::sync_sidecars(&mut self.catalog, &scanned, mode, &listed)?;
             report.changed_ids.append(&mut report.sidecars.changed_photos);
             report.changed_ids.sort_unstable();
             report.changed_ids.dedup();

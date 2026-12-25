@@ -16,7 +16,6 @@ use rayon::prelude::*;
 use serde::Serialize;
 use tintype_catalog::{Catalog, NewPhoto};
 use tintype_meta::FileKind;
-use walkdir::WalkDir;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -73,6 +72,9 @@ pub struct ScanReport {
     pub elapsed_ms: u64,
     /// Filled in by the caller after the scan.
     pub sidecars: crate::SidecarReport,
+    /// The sidecars the walk passed, so syncing them needn't list the folders again.
+    #[serde(skip)]
+    pub sidecar_listing: crate::SidecarListing,
     /// Catalog ids that were added or updated; the caller reindexes these.
     #[serde(skip)]
     pub changed_ids: Vec<i64>,
@@ -129,56 +131,65 @@ pub fn scan(
     let mut changed = Vec::new();
 
     for root in &roots {
-        for entry in WalkDir::new(root).into_iter().filter_entry(|e| !is_ignored(e)) {
-            if cancel.load(Ordering::Relaxed) {
-                report.cancelled = true;
-                break;
+        let complete = crate::walk::walk(root, cancel, |folder| {
+            report.skipped += folder.failed;
+            if let Some(sidecars) = folder.sidecars {
+                report.sidecar_listing.add(folder.path, sidecars);
             }
-            let entry = match entry {
-                Ok(e) => e,
-                Err(_) => {
-                    report.skipped += 1;
+            for (path, md) in folder.photos {
+                if !included(&path, &opts.folder_kinds) {
                     continue;
                 }
-            };
-            if !entry.file_type().is_file() || !included(entry.path(), &opts.folder_kinds) {
-                continue;
-            }
-            let (Some(path), Ok(md)) = (entry.path().to_str(), entry.metadata()) else {
-                report.skipped += 1;
-                continue;
-            };
-            let mtime_ns =
-                md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
-            let mut candidate =
-                Candidate { path: path.to_string(), size: md.len(), mtime_ns, content_unchanged: false, new: false };
+                let Some(path) = path.to_str() else {
+                    report.skipped += 1;
+                    continue;
+                };
+                let mtime_ns = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos() as i64);
+                let mut candidate = Candidate {
+                    path: path.to_string(),
+                    size: md.len(),
+                    mtime_ns,
+                    content_unchanged: false,
+                    new: false,
+                };
 
-            report.found += 1;
-            if report.found.is_multiple_of(1000) {
-                progress(ScanProgress::Walking { found: report.found });
+                report.found += 1;
+                if report.found.is_multiple_of(1000) {
+                    progress(ScanProgress::Walking { found: report.found });
+                }
+                match known.get(&candidate.path) {
+                    Some(fp)
+                        if fp.size == candidate.size
+                            && fp.mtime_ns == candidate.mtime_ns
+                            && fp.meta_version >= tintype_meta::EXTRACTOR_VERSION =>
+                    {
+                        report.unchanged += 1
+                    }
+                    Some(fp) => {
+                        candidate.content_unchanged = fp.size == candidate.size && fp.mtime_ns == candidate.mtime_ns;
+                        report.updated += 1;
+                        changed.push(candidate);
+                    }
+                    None => {
+                        report.added += 1;
+                        candidate.new = true;
+                        changed.push(candidate);
+                    }
+                }
+                seen.insert(path.to_string());
             }
-            match known.get(&candidate.path) {
-                Some(fp)
-                    if fp.size == candidate.size
-                        && fp.mtime_ns == candidate.mtime_ns
-                        && fp.meta_version >= tintype_meta::EXTRACTOR_VERSION =>
-                {
-                    report.unchanged += 1
-                }
-                Some(fp) => {
-                    candidate.content_unchanged = fp.size == candidate.size && fp.mtime_ns == candidate.mtime_ns;
-                    report.updated += 1;
-                    changed.push(candidate);
-                }
-                None => {
-                    report.added += 1;
-                    candidate.new = true;
-                    changed.push(candidate);
-                }
-            }
-            seen.insert(path.to_string());
+        });
+        if !complete {
+            report.cancelled = true;
+            break;
         }
     }
+    // Folders arrive in any order; read and catalog photos in a steady one.
+    changed.sort_by(|a, b| a.path.cmp(&b.path));
     progress(ScanProgress::Walking { found: report.found });
 
     // Only drop entries whose file is really gone: an unreadable folder is not a deletion.
@@ -275,13 +286,6 @@ pub fn normalize_path(path: &Path) -> std::io::Result<PathBuf> {
         Some(rest) => PathBuf::from(format!(r"\\{rest}")),
         None => canonical,
     })
-}
-
-/// Hidden folders and NAS/OS thumbnail caches.
-fn is_ignored(entry: &walkdir::DirEntry) -> bool {
-    entry.depth() > 0
-        && entry.file_type().is_dir()
-        && entry.file_name().to_str().is_some_and(|n| n.starts_with('.') || n == "@eaDir" || n == "$RECYCLE.BIN")
 }
 
 fn analyze(c: &Candidate, opts: &ScanOptions) -> NewPhoto {
