@@ -227,11 +227,15 @@ impl TintypeApp {
                     let msg = format!("Checked {} photos: {} faces found", thousands(done), thousands(faces));
                     self.notify(if r.remaining > 0 { format!("{msg}. Paused.") } else { msg }, false);
                     self.search();
-                } else {
+                }
+                // Show groups as they form. As with analysis: not after an interrupted
+                // batch, and before the next, or the refresh interrupts that one.
+                if finished || !r.paused {
+                    self.refresh_people();
+                }
+                if !finished {
                     self.backend.send(Job::FindFaces, Command::FindFaces { batch: FACE_BATCH });
                 }
-                // Show groups as they form.
-                self.refresh_people();
             }
             (Job::FindFaces, Err(e)) => {
                 self.people.finding = None;

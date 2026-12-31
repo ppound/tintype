@@ -102,7 +102,8 @@ impl TintypeApp {
             (Job::Analyze, Ok(Response::Analyze(r))) => {
                 let Some(a) = &mut self.smart.analyzing else { return true };
                 a.done += r.processed;
-                if r.cancelled || a.stop || r.remaining == 0 || (r.processed == 0 && !r.paused) {
+                let finished = r.cancelled || a.stop || r.remaining == 0 || (r.processed == 0 && !r.paused);
+                if finished {
                     let (status, _) = a.status(a.done);
                     // Stuck: don't start again by itself.
                     self.smart.held |= r.remaining > 0;
@@ -115,12 +116,15 @@ impl TintypeApp {
                     };
                     self.notify(msg, false);
                     self.refresh_stats();
-                } else {
-                    self.backend.send(Job::Analyze, Command::Analyze { batch: ANALYZE_BATCH });
                 }
-                // Results fill in as photos are analyzed.
-                if self.settings.smart {
+                // Results fill in as photos are analyzed. Not after a batch that was
+                // interrupted: the refresh would interrupt the next one, and so on.
+                if self.settings.smart && (finished || !r.paused) {
                     self.search();
+                }
+                // Last, so the refresh runs first rather than interrupting it.
+                if !finished {
+                    self.backend.send(Job::Analyze, Command::Analyze { batch: ANALYZE_BATCH });
                 }
             }
             (Job::Analyze, Err(e)) => {
@@ -222,7 +226,10 @@ fn duration(secs: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnalyzeProgress, duration};
+    use tintype_engine::{AnalyzeReport, Command, Engine, Response};
+
+    use super::super::TintypeApp;
+    use super::{AnalyzeProgress, Job, duration};
 
     #[test]
     fn analysis_shows_each_pass() {
@@ -242,5 +249,29 @@ mod tests {
         assert_eq!(duration(20.0), "under a minute");
         assert_eq!(duration(4253.0 * 0.15), "about 11 minutes");
         assert_eq!(duration(200_000.0 * 0.15), "about 8.3 hours");
+    }
+
+    /// With Smart on, results refresh as batches finish. A refresh interrupts a
+    /// running batch, so one after every batch once kept analysis from getting anywhere.
+    #[test]
+    fn refreshing_results_does_not_interrupt_the_next_batch() {
+        let library = tempfile::tempdir().unwrap();
+        let engine = Engine::open(library.path()).unwrap();
+        let cc = eframe::CreationContext::_new_kittest(eframe::egui::Context::default());
+        let mut app = TintypeApp::new(&cc, engine, None);
+        app.settings.smart = true;
+        app.smart.analyzing = Some(AnalyzeProgress { smart: 0, quality: 500, done: 0, stop: false, tagging: false });
+        let reply = |processed, paused| {
+            Ok(Response::Analyze(AnalyzeReport { processed, paused, remaining: 300, ..Default::default() }))
+        };
+
+        let (searched, before) = (app.search_seq, app.backend.send(Job::Stats, Command::Stats));
+        app.on_analyze_reply(Job::Analyze, &reply(0, true));
+        assert_eq!(app.search_seq, searched, "an interrupted batch refreshes nothing");
+        assert_eq!(app.backend.send(Job::Stats, Command::Stats), before + 2, "it only carries on");
+
+        app.on_analyze_reply(Job::Analyze, &reply(200, false));
+        assert_eq!(app.search_seq, before + 3, "a whole batch refreshes before the next one is queued");
+        assert!(app.smart.analyzing.is_some());
     }
 }
